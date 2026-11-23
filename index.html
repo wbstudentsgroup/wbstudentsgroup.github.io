@@ -617,6 +617,15 @@
   .modal-box { background: var(--card-bg); border: 1px solid var(--card-border); padding: 20px; border-radius: 16px; width: 100%; max-width: 440px; box-shadow: 0 10px 30px rgba(0,0,0,0.6); max-height: 90vh; overflow-y: auto; }
 
   .video-modal-box { background: var(--card-bg); border: 1px solid var(--card-border); padding: 14px; border-radius: 16px; width: 100%; max-width: 850px; box-shadow: 0 10px 40px rgba(0,0,0,0.8); }
+  @media (max-width: 600px) {
+    #videoModal { padding: 0; align-items: center; }
+    #videoModal .video-modal-box { width: 100%; max-width: none; padding: 10px; border-radius: 0; border-left: 0; border-right: 0; }
+    #videoModal .video-container { width: 100%; padding-bottom: 56.25%; border-radius: 8px; }
+    #videoModal .video-modal-box > div:first-child { gap: 5px; }
+    #videoModal .video-modal-box .btn { min-height: 38px; }
+  }
+  #videoFrameContainer:fullscreen, #videoFrameContainer:-webkit-full-screen { width: 100vw !important; height: 100vh !important; padding: 0 !important; border-radius: 0 !important; background: #000; }
+  #videoFrameContainer:fullscreen iframe, #videoFrameContainer:-webkit-full-screen iframe { width: 100%; height: 100%; }
 
   .video-container { position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; border-radius: 10px; background: #000; }
   .video-container iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
@@ -1981,7 +1990,14 @@ function getUserCourses(data) {
 }
 
 function isPaidItem(item) {
-  return !!item && (item.isPaid === true || String(item.type || '').toLowerCase() === 'premium' || String(item.access || '').toLowerCase() === 'premium');
+  if (!item) return false;
+  const price = Number(item.price) || 0;
+  const offer = Number(item.offerPrice) || 0;
+  return item.isPaid === true ||
+    String(item.priceType || '').toUpperCase() === 'PAID' ||
+    String(item.type || '').toLowerCase() === 'premium' ||
+    String(item.access || '').toLowerCase() === 'premium' ||
+    ((offer > 0 || price > 0) && item.isPaid !== false);
 }
 function isPrivilegedUser() {
   return isAdminUser() || !!(currentUser && (currentUser.role === 'admin' || currentUser.isWhitelisted === true));
@@ -1990,17 +2006,24 @@ function hasApprovedPurchase(itemType, itemId) {
   return currentPurchaseHistory.some(item => item.itemType === itemType && item.itemId === itemId && String(item.status || '').toUpperCase() === 'APPROVED');
 }
 function hasBookAccess(bookId) {
-  return isPrivilegedUser() || userAllowedBooks.includes(bookId) || hasApprovedPurchase('book', bookId);
+  return userAllowedBooks.includes(bookId) ||
+    (Array.isArray(currentUser && currentUser.enrolledBatches) && currentUser.enrolledBatches.includes(bookId)) ||
+    hasApprovedPurchase('book', bookId);
 }
 function hasCourseAccess(courseId) {
-  // IMPORTANT: Admin login alone does NOT unlock paid courses.
-  // A paid course opens only after an explicit per-user Admin grant or APPROVED payment.
-  // Legacy enrolledBatches / allowedCourses / joinedCourses are never payment proof.
-  const adminGranted = Array.isArray(currentUser && currentUser.adminGrantedCourses) && currentUser.adminGrantedCourses.includes(courseId);
-  return !!adminGranted || hasApprovedPurchase('course', courseId);
+  return (Array.isArray(currentUser && currentUser.allowedCourses) && currentUser.allowedCourses.includes(courseId)) ||
+    (Array.isArray(currentUser && currentUser.enrolledBatches) && currentUser.enrolledBatches.includes(courseId)) ||
+    (Array.isArray(currentUser && currentUser.adminGrantedCourses) && currentUser.adminGrantedCourses.includes(courseId)) ||
+    hasApprovedPurchase('course', courseId);
+}
+function isCourseUnlocked(course) {
+  if (!course) return false;
+  return !isPaidItem(course) || hasCourseAccess(course.id);
 }
 function hasTestAccess(testId) {
-  return isPrivilegedUser() || userAllowedTests.includes(testId) || hasApprovedPurchase('test', testId);
+  return userAllowedTests.includes(testId) ||
+    (Array.isArray(currentUser && currentUser.enrolledBatches) && currentUser.enrolledBatches.includes(testId)) ||
+    hasApprovedPurchase('test', testId);
 }
 function requireItemAccess(item, itemType, itemId) {
   if (!currentUser) { openLogin(); return false; }
@@ -2039,6 +2062,112 @@ let currentPurchaseHistory = [];
 let activeAdData = null;
 let pendingBatchPurchase = null;
 let pendingBookId = null;
+
+// Live student permissions: listen to email document(s), UID document and email query.
+// Permission arrays are merged so legacy/admin-created document IDs cannot hide access.
+let userPermissionUnsubscribers = [];
+let permissionSnapshotCache = {};
+let permissionListenerUserKey = null;
+let purchaseHistoryUnsubscribers = [];
+function renderLivePurchaseHistory() {
+  const el = document.getElementById('purchaseHistoryList');
+  if (!el) return;
+  if (!currentPurchaseHistory.length) { el.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">No purchases yet.</p>'; return; }
+  el.innerHTML = currentPurchaseHistory.map(item => `<div class="course-box" style="padding:12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><strong style="font-size:13px;">${escapeHtml(item.itemTitle || 'Purchase')}</strong><div style="font-size:11px;color:var(--text-muted);">${escapeHtml(item.itemType || '')} • ₹${escapeHtml(item.amount || '')}</div></div>${item.status === 'APPROVED' ? `<button class="btn success small" onclick="openPurchasedContent('${item.itemId}','${item.itemType}')">Open Content</button>` : '<span class="badge premium">Payment Under Review</span>'}</div>`).join('');
+}
+function subscribeLivePurchaseHistory(user) {
+  purchaseHistoryUnsubscribers.forEach(unsub => { try { unsub(); } catch (_) {} });
+  purchaseHistoryUnsubscribers = [];
+  const snapshots = { modern: [], legacy: [] };
+  const publish = () => {
+    const byId = new Map();
+    [...snapshots.modern, ...snapshots.legacy].forEach(doc => {
+      const data = doc.data();
+      const item = { id: doc.id, ...data, status: String(data.status || '').toUpperCase(), utr: data.utr || data.utrNumber };
+      byId.set(`${item.itemType}:${item.itemId}:${item.utr || doc.id}`, item);
+    });
+    currentPurchaseHistory = Array.from(byId.values()).filter(item => item.status !== 'REJECTED');
+    renderLivePurchaseHistory();
+    renderCourses(); renderBooks(); renderTestsList(); renderDashboard();
+  };
+  purchaseHistoryUnsubscribers.push(db.collection('payment_requests').where('userId', '==', user.uid).onSnapshot(snap => { snapshots.modern = snap.docs; publish(); }, err => console.warn('[Purchase] live payment listener failed', err)));
+  if (user.email) purchaseHistoryUnsubscribers.push(db.collection('purchase_requests').where('userEmail', '==', user.email).onSnapshot(snap => { snapshots.legacy = snap.docs; publish(); }, err => console.warn('[Purchase] live legacy listener failed', err)));
+}
+function mergePermissionUserData() {
+  const docs = Object.values(permissionSnapshotCache).filter(Boolean);
+  if (!docs.length) return;
+  const merged = { ...docs[0] };
+  const arrayFields = ['allowedCourses', 'enrolledBatches', 'joinedCourses', 'allowedBooks', 'allowedTests', 'completedLectures', 'adminGrantedCourses'];
+  arrayFields.forEach(field => {
+    merged[field] = Array.from(new Set(docs.flatMap(data => Array.isArray(data[field]) ? data[field] : [])));
+  });
+  merged.blocked = docs.some(data => data.blocked === true);
+  const blockedDoc = docs.find(data => data.blocked === true);
+  merged.blockedReason = (blockedDoc && blockedDoc.blockedReason) || merged.blockedReason || '';
+  currentUser = { ...(currentUser || {}), ...merged };
+  userJoinedCourses = merged.enrolledBatches || [];
+  userCompletedLectures = merged.completedLectures || [];
+  userAllowedBooks = merged.allowedBooks || [];
+  userAllowedTests = merged.allowedTests || [];
+  if (merged.blocked) {
+    const reason = merged.blockedReason ? `: ${merged.blockedReason}` : '';
+    userPermissionUnsubscribers.forEach(unsub => { try { unsub(); } catch (_) {} });
+    userPermissionUnsubscribers = [];
+    auth.signOut().catch(() => {});
+    currentUser = null;
+    updateUserUI(null);
+    showToast('Account Blocked' + reason);
+    return;
+  }
+  localStorage.setItem('loggedInUser', JSON.stringify(currentUser));
+  localStorage.setItem('joinedCourses', JSON.stringify(userJoinedCourses));
+  localStorage.setItem('completedLectures', JSON.stringify(userCompletedLectures));
+  renderCourses(); renderBooks(); renderTestsList(); renderDashboard();
+}
+function startLiveUserPermissions(user) {
+  userPermissionUnsubscribers.forEach(unsub => { try { unsub(); } catch (_) {} });
+  userPermissionUnsubscribers = [];
+  purchaseHistoryUnsubscribers.forEach(unsub => { try { unsub(); } catch (_) {} });
+  purchaseHistoryUnsubscribers = [];
+  permissionSnapshotCache = {};
+  permissionListenerUserKey = user ? user.uid : null;
+  if (!user) return;
+  const email = String(user.email || '').trim();
+  const emailLower = email.toLowerCase();
+  const refs = [];
+  if (email) refs.push(['emailExact', db.collection('users').doc(email)]);
+  if (emailLower && emailLower !== email) refs.push(['emailLower', db.collection('users').doc(emailLower)]);
+  refs.push(['uid', db.collection('users').doc(user.uid)]);
+  refs.forEach(([key, ref]) => {
+    userPermissionUnsubscribers.push(ref.onSnapshot(doc => {
+      permissionSnapshotCache[key] = doc.exists ? doc.data() : null;
+      mergePermissionUserData();
+    }, err => console.warn('[Permissions] listener failed:', key, err)));
+  });
+  if (email) {
+    userPermissionUnsubscribers.push(db.collection('users').where('email', '==', email).limit(1).onSnapshot(snapshot => {
+      permissionSnapshotCache.emailQuery = snapshot.empty ? null : snapshot.docs[0].data();
+      mergePermissionUserData();
+    }, err => console.warn('[Permissions] email query failed:', err)));
+  }
+}
+
+auth.onAuthStateChanged(user => {
+  if (!user) {
+    userPermissionUnsubscribers.forEach(unsub => { try { unsub(); } catch (_) {} });
+    userPermissionUnsubscribers = [];
+    purchaseHistoryUnsubscribers.forEach(unsub => { try { unsub(); } catch (_) {} });
+    purchaseHistoryUnsubscribers = [];
+    currentPurchaseHistory = [];
+    permissionSnapshotCache = {};
+    permissionListenerUserKey = null;
+    return;
+  }
+  if (permissionListenerUserKey !== user.uid) {
+    currentUser = { ...(currentUser || {}), uid: user.uid, email: user.email || '' };
+    startLiveUserPermissions(user);
+  }
+});
 
 let currentSelectedTimerClass = '10th';
 let timerInterval = null;
@@ -2397,12 +2526,13 @@ function showAuthError(error) {
 }
 
 async function completeAuthSession(user, fallbackName) {
-  const email = user.email.toLowerCase();
+  const email = (user.email || '').toLowerCase();
+  startLiveUserPermissions(user);
   const userRef = getUserRef(email);
   const userDoc = await userRef.get();
   if (userDoc.exists && userDoc.data().blocked) {
     await auth.signOut();
-    showToast('Your account is suspended by Admin.');
+    showToast('Account Blocked' + (userDoc.data().blockedReason ? ': ' + userDoc.data().blockedReason : ''));
     return false;
   }
   if (!userDoc.exists) {
@@ -2467,10 +2597,10 @@ async function syncUserDataFromCloud() {
         showToast('Account is Blocked');
         return;
       }
-      userJoinedCourses = getUserCourses(data);
-      userCompletedLectures = data.completedLectures || [];
-      userAllowedBooks = data.allowedBooks || [];
-      userAllowedTests = data.allowedTests || [];
+      userJoinedCourses = Array.from(new Set([...(data.enrolledBatches || []), ...(data.allowedCourses || []), ...(data.joinedCourses || []), ...(currentUser.allowedCourses || []), ...(currentUser.enrolledBatches || [])]));
+      userCompletedLectures = Array.from(new Set([...(data.completedLectures || []), ...(currentUser.completedLectures || [])]));
+      userAllowedBooks = Array.from(new Set([...(data.allowedBooks || []), ...(currentUser.allowedBooks || [])]));
+      userAllowedTests = Array.from(new Set([...(data.allowedTests || []), ...(currentUser.allowedTests || [])]));
       currentUser = { ...currentUser, ...data, name: data.username || data.displayName || currentUser.name };
       localStorage.setItem('joinedCourses', JSON.stringify(userJoinedCourses));
       localStorage.setItem('completedLectures', JSON.stringify(userCompletedLectures));
@@ -2701,11 +2831,18 @@ function matchesStudyCategory(item, category) {
 }
 
 function renderCourses() {
-  const filteredData = coursesData.filter(c => matchesStudyCategory(c, currentFilterCategory));
+  const filteredData = coursesData.filter(c => {
+    const unlocked = !isPaidItem(c) || hasCourseAccess(c.id);
+    const testerIds = [...(c.allowedTesterUids || []), ...(c.allowedUserIds || [])].map(String);
+    const tester = !!currentUser && (testerIds.includes(String(currentUser.uid)) || testerIds.includes(String(currentUser.email || '').toLowerCase()));
+    const published = c.isPublished !== false && c.isHidden !== true && !['draft', 'HIDDEN'].includes(String(c.status || ''));
+    return (published || tester || unlocked) && matchesStudyCategory(c, currentFilterCategory);
+  });
 
   const buildCard = (c) => {
     const paid = isPaidItem(c);
     const joined = paid ? hasCourseAccess(c.id) : isJoined(c.id);
+    const amount = Number(c.offerPrice) > 0 ? c.offerPrice : c.price;
     const defaultBanner = 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=600';
 
     return `
@@ -2722,18 +2859,18 @@ function renderCourses() {
             </div>
           </div>
           <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">${c.desc || ''}</p>
-          ${paid && (c.offerPrice ?? c.price) ? `
+          ${paid && amount ? `
             <div class="price-box">
-              ${getDiscountPercent(c.originalPrice, c.offerPrice) ? `<span class="badge premium">${getDiscountPercent(c.originalPrice, c.offerPrice)}% OFF</span>` : ''}
-              ${c.originalPrice ? `<span class="original-price">₹${c.originalPrice}</span>` : ''}
-              <span class="offer-price">₹${c.offerPrice}</span>
+              ${getDiscountPercent(c.price, amount) ? `<span class="badge premium">${getDiscountPercent(c.price, amount)}% OFF</span>` : ''}
+              ${Number(c.price) > Number(amount) ? `<span class="original-price">₹${c.price}</span>` : ''}
+              <span class="offer-price">₹${amount}</span>
             </div>
           ` : ''}
         </div>
         <div style="padding:14px; padding-top:0; display:flex; flex-direction:column; gap:6px;">
           ${joined ? 
-            `<button class="btn success small" style="width:100%" onclick="openCourseStudy('${c.id}')">Study Now (Joined)</button>` :
-            `<button class="btn small" style="width:100%" onclick="joinBatch('${c.id}')">${paid ? 'Buy Now' : 'Enroll Batch'}</button>`
+            `<span class="badge" style="background:#dcfce7;color:#166534;align-self:flex-start;">✅ Enrolled / Unlocked</span><button class="btn success small" style="width:100%" onclick="openCourseStudy('${c.id}')">▶ Open Course / Start Learning</button>` :
+            `<button class="btn small ${paid ? 'warning' : ''}" style="width:100%" onclick="${paid ? `openCourseCheckout('${c.id}')` : `joinBatch('${c.id}')`}">${paid ? (currentUser ? `🛒 Buy Now • ₹${amount || ''}` : `🔒 Login to Access / Buy (₹${amount || ''})`) : 'Enroll Batch'}</button>`
           }
         </div>
       </div>`;
@@ -3432,6 +3569,14 @@ function openPurchasedContent(itemId, itemType) {
   if (test && !requireItemAccess(test, 'test', itemId)) return;
   if (test && test.type === 'LINK') return window.open(test.link, '_blank');
   return startTestWithGuard(itemId);
+}
+
+function openCourseCheckout(id) {
+  const course = coursesData.find(item => item.id === id);
+  if (!course) return;
+  if (!currentUser) return openLogin();
+  if (!isPaidItem(course) || hasCourseAccess(id)) return openCourseStudy(id);
+  return openCheckout(id, course.title || 'Premium Course', 'course', '', course);
 }
 
 function isJoined(id) {
@@ -5065,6 +5210,7 @@ function openCourseStudy(id) {
 
   const course = coursesData.find(c => c.id === id);
   if (!course) return;
+  if (currentUser && currentUser.blocked) return showToast('Account Blocked' + (currentUser.blockedReason ? ': ' + currentUser.blockedReason : ''));
   if (!requireItemAccess(course, 'course', id)) return;
   activeCourseId = id;
 
@@ -5106,7 +5252,7 @@ function openCourseStudy(id) {
                           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                             ${lec.video ? `<button class="btn small" onclick="openInAppVideo(${sIdx}, ${cIdx}, ${lIdx})">Watch</button>` : ''}
                             ${lec.notes ? `<button class="btn secondary small" onclick="openInAppPdf('${lec.title}', '${lec.notes}')">PDF Notes</button>` : ''}
-                            <button class="btn ${isDone ? 'secondary' : 'success'} small" onclick="toggleLectureComplete('${lecId}')">
+                            <button class="btn ${isDone ? 'secondary' : 'success'} small" type="button" onclick="toggleLectureComplete('${lecId}', this)">
                               ${isDone ? 'Done' : 'Mark Done'}
                             </button>
                           </div>
@@ -5126,23 +5272,44 @@ function openCourseStudy(id) {
   switchPage('courseView');
 }
 
-async function toggleLectureComplete(lecId) {
-  if (userCompletedLectures.includes(lecId)) {
+async function toggleLectureComplete(lecId, button) {
+  // Update this lecture in place. Do not reopen the course page, change the URL,
+  // or collapse the student's currently expanded subject/chapter sections.
+  const row = button ? button.closest('.lecture-item') : null;
+  const wasDone = userCompletedLectures.includes(lecId);
+
+  if (wasDone) {
     userCompletedLectures = userCompletedLectures.filter(i => i !== lecId);
   } else {
     userCompletedLectures.push(lecId);
   }
   localStorage.setItem('completedLectures', JSON.stringify(userCompletedLectures));
 
-  if (currentUser) {
-    try {
-      await getUserRef().set({
-        completedLectures: userCompletedLectures
-      }, { merge: true });
-    } catch(e) {}
+  if (row) {
+    const nowDone = !wasDone;
+    row.classList.toggle('completed', nowDone);
+    const title = row.querySelector('div[style*="font-weight:600"]');
+    if (title) {
+      const text = title.textContent.replace(/^[✅▶]\s*/, '');
+      title.textContent = (nowDone ? '✅ ' : '▶ ') + text;
+    }
+    if (button) {
+      button.textContent = nowDone ? 'Done' : 'Mark Done';
+      button.classList.toggle('secondary', nowDone);
+      button.classList.toggle('success', !nowDone);
+    }
   }
 
-  openCourseStudy(activeCourseId);
+  const course = coursesData.find(c => c.id === activeCourseId);
+  if (course) updateBatchProgress(course);
+
+  if (currentUser) {
+    try {
+      await getUserRef().set({ completedLectures: userCompletedLectures }, { merge: true });
+    } catch(e) {
+      showToast('Progress saved on this device; cloud sync failed.');
+    }
+  }
 }
 
 function updateBatchProgress(course) {
@@ -5483,6 +5650,7 @@ function populateAdminDropdowns() {
 // IN-APP VIDEO PLAYER LOGIC
 function openInAppVideo(sIdx, cIdx, lIdx) {
   const course = coursesData.find(c => c.id === activeCourseId);
+  if (!course || !requireItemAccess(course, 'course', activeCourseId)) return;
   if (!course || !course.subjects[sIdx] || !course.subjects[sIdx].chapters[cIdx]) return;
 
   currentChapterLectures = course.subjects[sIdx].chapters[cIdx].lectures || [];
@@ -5490,6 +5658,9 @@ function openInAppVideo(sIdx, cIdx, lIdx) {
 
   playLectureFromList();
   document.getElementById('videoModal').classList.add('open');
+  const floatingAd = document.getElementById('floatingAdContainer');
+  if (floatingAd) floatingAd.dataset.hiddenForVideo = floatingAd.style.display || '';
+  if (floatingAd) floatingAd.style.display = 'none';
 }
 
 function playLectureFromList() {
@@ -5500,10 +5671,10 @@ function playLectureFromList() {
 
   if (lec.video.includes('youtube.com/watch?v=')) {
     const videoId = lec.video.split('v=')[1].split('&')[0];
-    embedUrl = `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&playsinline=1`;
+    embedUrl = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&controls=1&rel=0&playsinline=1&iv_load_policy=3&cc_load_policy=0&disablekb=0&fs=1`; 
   } else if (lec.video.includes('youtu.be/')) {
     const videoId = lec.video.split('youtu.be/')[1].split('?')[0];
-    embedUrl = `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&playsinline=1`;
+    embedUrl = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&controls=1&rel=0&playsinline=1&iv_load_policy=3&cc_load_policy=0&disablekb=0&fs=1`; 
   } else if (lec.video.includes('drive.google.com')) {
     embedUrl = lec.video.replace('/view', '/preview');
   }
@@ -5526,12 +5697,19 @@ function playAdjacentLecture(step) {
 function closeVideoModal() {
   document.getElementById('videoPlayerFrame').src = '';
   document.getElementById('videoModal').classList.remove('open');
+  const floatingAd = document.getElementById('floatingAdContainer');
+  if (floatingAd && floatingAd.dataset.hiddenForVideo !== undefined) {
+    floatingAd.style.display = floatingAd.dataset.hiddenForVideo;
+    delete floatingAd.dataset.hiddenForVideo;
+  }
   if (document.fullscreenElement && document.exitFullscreen) {
     document.exitFullscreen();
   }
 }
 
 function openInAppPdf(title, url) {
+  const course = coursesData.find(c => c.id === activeCourseId);
+  if (course && !requireItemAccess(course, 'course', activeCourseId)) return;
   if (!currentUser) {
     showToast('Login required to view PDFs');
     return openLogin();
