@@ -659,7 +659,7 @@
   #pdfModal .pdf-reader-header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;min-height:34px}
   #pdfModal .pdf-header-actions{display:flex;align-items:center;gap:7px;flex-shrink:0}
   #pdfModal .pdf-header-actions .btn{white-space:nowrap}
-  #pdfModal #pdfCanvasViewport{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;}
+  #pdfModal #pdfCanvasViewport{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;}
   #pdfModal #pdfPagesContainer{width:max-content;min-width:100%;}
   #pdfModal #pdfPagesContainer canvas{max-width:none;touch-action:pan-x pan-y;}
   #pdfModal .video-modal-box:fullscreen{height:100vh!important;max-height:100vh!important;width:100vw!important;max-width:100vw!important;border-radius:0!important;display:flex;flex-direction:column}
@@ -674,8 +674,17 @@
   #pdfPagesContainer{display:flex;flex-direction:column;align-items:center;gap:12px}
   #pdfPagesContainer canvas{display:block;max-width:none;background:#fff;box-shadow:0 3px 18px rgba(0,0,0,.35)}
   #driveFallbackViewport{height:100%;min-height:100%;width:100%;position:relative;overflow:hidden;background:#fff}
-  #driveFallbackFrame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
-  @media(max-width:600px){#pdfModal{padding:0}#pdfModal .video-modal-box{width:100%;height:100vh;max-height:100vh;max-width:none;padding:10px;border-radius:0;border:0}#pdfCanvasViewport{padding:6px}}
+  #driveFallbackFrame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff;touch-action:auto;-webkit-overflow-scrolling:touch}
+  @media(max-width:600px){
+    /* Keep the reader as a centered, bounded popup on phones; never stretch it to the full screen. */
+    #pdfModal{padding:10px;align-items:center;justify-content:center;overflow:hidden}
+    #pdfModal .video-modal-box{width:100%;max-width:100%;height:88vh;height:88dvh;max-height:88vh;max-height:88dvh;min-height:0;padding:9px;border-radius:14px;border:1px solid #334155;display:flex;flex-direction:column;overflow:hidden}
+    #pdfModal .pdf-reader-header{flex:0 0 auto;min-height:38px;margin-bottom:7px}
+    #pdfModal .pdf-container{flex:1 1 auto;height:auto;min-height:0;overflow:hidden}
+    #pdfModal #pdfCanvasViewport{flex:1 1 auto;min-height:0;height:100%;overflow:auto;padding:6px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;}
+    #pdfModal #driveFallbackViewport{height:100%;min-height:100%;overflow:hidden;touch-action:auto}
+    #pdfModal #driveFallbackFrame{width:100%;height:100%;touch-action:auto}
+  }
 
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--primary); color: white; padding: 10px 20px; border-radius: 10px; font-size: 13px; font-weight: 600; display: none; z-index: 100000; box-shadow: 0 4px 20px rgba(139, 92, 246, 0.4); white-space: nowrap; }
 
@@ -833,7 +842,31 @@
 .exam-explanation-card{margin-top:16px;padding:16px;border-radius:14px;background:rgba(56,189,248,.09);border:1px solid rgba(56,189,248,.28);color:var(--text-main,#e5e7eb);line-height:1.6}
 .exam-option:disabled{cursor:default;opacity:1}
 </style>
-<style id="about-original-logo-style">.about-app-mark .about-app-logo-original{width:110px;height:110px;max-width:100%;object-fit:contain;border-radius:16px;background:#fff;padding:5px;box-shadow:0 8px 25px rgba(0,0,0,.18)}@media(max-width:600px){.about-app-mark .about-app-logo-original{width:90px;height:90px}}</style>
+<style id="about-original-logo-style">.about-app-mark .about-app-logo-original{width:110px;height:110px;max-width:100%;object-fit:contain;border-radius:16px;background:#fff;padding:5px;box-shadow:0 8px 25px rgba(0,0,0,.18)}@media(max-width:600px){.about-app-mark .about-app-logo-original{width:90px;height:90px}}
+/* Phone PDF popup sizing fix: keep it centered and smaller, not full-screen. */
+@media (max-width: 600px) {
+  #pdfModal { padding: 12px !important; align-items: center !important; justify-content: center !important; }
+  #pdfModal .video-modal-box {
+    box-sizing: border-box !important; width: calc(100vw - 24px) !important;
+    max-width: 460px !important; height: min(78dvh, 680px) !important;
+    max-height: calc(100dvh - 32px) !important; min-height: 0 !important;
+    padding: 9px !important; border-radius: 14px !important;
+    border: 1px solid var(--card-border) !important;
+    display: flex !important; flex-direction: column !important; overflow: hidden !important;
+  }
+  #pdfModal .pdf-reader-header { flex: 0 0 auto !important; min-height: 34px !important; margin-bottom: 7px !important; }
+  #pdfModal .pdf-header-actions { gap: 4px !important; }
+  #pdfModal .pdf-header-actions .btn { padding: 5px 6px !important; font-size: 10px !important; min-height: 30px !important; }
+  #pdfModalTitle { max-width: 25vw !important; font-size: 11px !important; }
+  #pdfModal .pdf-container { flex: 1 1 auto !important; height: auto !important; min-height: 0 !important; width: 100% !important; overflow: hidden !important; }
+  #pdfModal #pdfCanvasViewport { flex: 1 1 auto !important; min-height: 0 !important; height: 100% !important; overflow: auto !important; }
+}
+@media (max-width: 360px) {
+  #pdfModal .video-modal-box { width: calc(100vw - 16px) !important; padding: 7px !important; }
+  #pdfModalTitle { max-width: 20vw !important; }
+  #pdfModal .pdf-header-actions .btn { padding: 4px 5px !important; font-size: 9px !important; }
+}
+</style>
 </head>
 <body>
 
@@ -1820,7 +1853,7 @@
           <div id="pdfLoadMessage">Loading PDF…</div>
           <div id="pdfPagesContainer"></div>
           <div id="driveFallbackViewport" style="display:none">
-            <iframe id="driveFallbackFrame" title="PDF document" loading="eager" referrerpolicy="strict-origin-when-cross-origin" allow="fullscreen"></iframe>
+            <iframe id="driveFallbackFrame" title="PDF document" loading="eager" scrolling="yes" referrerpolicy="strict-origin-when-cross-origin" allow="fullscreen" tabindex="0"></iframe>
           </div>
         </div>
       </div>
@@ -6096,6 +6129,51 @@ function showPdfLoadMessage(message, isError=false) {
   if (msg) { msg.style.display='block'; msg.style.color=isError?'#fca5a5':'#e5e7eb'; msg.textContent=message; }
 }
 
+let pdfPinchPendingZoom = false;
+let pdfTouchHandlersReady = false;
+
+function setupPdfTouchGestures() {
+  if (pdfTouchHandlersReady) return;
+  const viewport = document.getElementById('pdfCanvasViewport');
+  if (!viewport) return;
+  pdfTouchHandlersReady = true;
+  const distance = (a, b) => Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+  viewport.addEventListener('touchstart', event => {
+    if (event.touches.length === 2 && activePdfDocument) {
+      pdfPinchStartDistance = distance(event.touches[0], event.touches[1]);
+      pdfPinchStartZoom = activePdfZoom || 1;
+      pdfPinchPendingZoom = false;
+    }
+  }, {passive:true});
+  viewport.addEventListener('touchmove', event => {
+    if (event.touches.length !== 2 || !activePdfDocument || !pdfPinchStartDistance) return;
+    // Keep one-finger native scrolling; only intercept a two-finger pinch.
+    event.preventDefault();
+    const currentDistance = distance(event.touches[0], event.touches[1]);
+    const nextZoom = Math.max(0.5, Math.min(3, pdfPinchStartZoom * currentDistance / pdfPinchStartDistance));
+    if (Math.abs(nextZoom - activePdfZoom) > 0.025) {
+      activePdfZoom = nextZoom;
+      pdfPinchPendingZoom = true;
+      // Scale the current pages immediately so the gesture feels responsive.
+      const factor = activePdfZoom / pdfPinchStartZoom;
+      document.querySelectorAll('#pdfPagesContainer .pdf-page-holder').forEach(el => {
+        el.style.transform = `scale(${factor})`;
+        el.style.transformOrigin = 'top center';
+        el.style.marginBottom = `${12 + Math.max(0, el.offsetHeight * (factor - 1))}px`;
+      });
+    }
+  }, {passive:false});
+  const finishPinch = () => {
+    if (pdfPinchPendingZoom && activePdfDocument) {
+      pdfPinchPendingZoom = false;
+      renderActivePdfPages();
+    }
+    pdfPinchStartDistance = 0;
+  };
+  viewport.addEventListener('touchend', event => { if (event.touches.length < 2) finishPinch(); }, {passive:true});
+  viewport.addEventListener('touchcancel', finishPinch, {passive:true});
+}
+
 async function openInAppPdf(title, url) {
   const course = coursesData.find(c => c.id === activeCourseId);
   if (course && !requireItemAccess(course, 'course', activeCourseId)) return;
@@ -6109,6 +6187,7 @@ async function openInAppPdf(title, url) {
     downloadButton.style.display = 'inline-flex';
   }
   document.getElementById('pdfModal').classList.add('open');
+  setupPdfTouchGestures();
   const viewport = document.getElementById('pdfCanvasViewport');
   const pages = document.getElementById('pdfPagesContainer');
   const fallback = document.getElementById('driveFallbackViewport');
@@ -6125,8 +6204,8 @@ async function openInAppPdf(title, url) {
   activePdfRenderToken++;
 
   const driveId = getDriveFileId(originalUrl);
-  // Drive blocks cross-origin PDF.js fetches. Open its native preview immediately
-  // instead of waiting for a guaranteed CORS failure (which caused the blank delay).
+  // Google Drive preview is cross-origin and blocks PDF.js fetches. Keep its native preview as fallback;
+  // custom one-finger scroll and two-finger pinch are available for CORS-enabled direct/Firebase Storage PDF URLs.
   if (driveId) {
     document.getElementById('pdfLoadMessage').style.display = 'none';
     fallback.style.display = 'block';
