@@ -2107,8 +2107,20 @@ function hasTestAccess(testId) {
     hasApprovedPurchase('test', testId);
 }
 function requireItemAccess(item, itemType, itemId) {
-  if (!currentUser) { openLogin(); return false; }
+  // Public exception: FREE books only. Latest Updates are public through their
+  // own update routes and do not pass through this content-access guard.
+  if (itemType === 'book' && !isPaidItem(item)) return true;
+
+  // Every course/batch and every test requires an authenticated account,
+  // even when marked FREE. Paid items additionally require an approved grant/purchase.
+  if (!currentUser) {
+    showToast(itemType === 'book' ? 'Login required for paid books' : 'Login required to access this content');
+    openLogin();
+    return false;
+  }
+
   if (!isPaidItem(item)) return true;
+
   const allowed = itemType === 'book' ? hasBookAccess(itemId) : itemType === 'course' ? hasCourseAccess(itemId) : hasTestAccess(itemId);
   if (allowed) return true;
   openCheckout(itemId, item && item.title || 'Premium Content', itemType, '', item);
@@ -2411,6 +2423,16 @@ function applyHashRoute() {
     }
     switchPage('books', null, false); return;
   }
+  // Direct share link for a course/batch. Free courses open publicly; paid courses retain checkout protection.
+  const courseHash = hash.match(/^#course\/([^/]+)$/);
+  if (courseHash) {
+    const courseId = decodeURIComponent(courseHash[1]);
+    const sharedCourse = coursesData.find(course => String(course.id) === String(courseId));
+    if (sharedCourse) { openCourseStudy(sharedCourse.id, true); return; }
+    switchPage('courses', null, false);
+    return;
+  }
+
   const bookHash = hash.match(/^#book\/(.+)$/);
 
   if (bookHash) {
@@ -3035,7 +3057,7 @@ function renderCourses() {
         <div style="padding:14px; padding-top:0; display:flex; flex-direction:column; gap:6px;">
           ${joined ? 
             `<span class="badge" style="background:#dcfce7;color:#166534;align-self:flex-start;">✅ Enrolled / Unlocked</span><button class="btn success small" style="width:100%" onclick="openCourseStudy('${c.id}')">▶ Open Course / Start Learning</button>` :
-            `<button class="btn small ${paid ? 'warning' : ''}" style="width:100%" onclick="${paid ? `openCourseCheckout('${c.id}')` : `joinBatch('${c.id}')`}">${paid ? (currentUser ? `🛒 Buy Now • ₹${amount || ''}` : `🔒 Login to Access / Buy (₹${amount || ''})`) : 'Enroll Batch'}</button>`
+            `<button class="btn small ${paid ? 'warning' : ''}" style="width:100%" onclick="${paid ? `openCourseCheckout('${c.id}')` : (currentUser ? `joinBatch('${c.id}')` : `openCourseStudy('${c.id}')`)}">${paid ? (currentUser ? `🛒 Buy Now • ₹${amount || ''}` : `🔒 Login to Access / Buy (₹${amount || ''})`) : (currentUser ? 'Enroll Batch' : '▶ Open Free Batch')}</button>`
           }
         </div>
       </div>`;
@@ -3215,13 +3237,13 @@ function getDirectBookPdfUrl(book) {
 }
 
 function openBookPdf(title, url, type, bookId = pendingBookId, routeHash = null, updateRoute = true) {
-  if (!currentUser) {
-    showToast('Login required to open this book');
-    return openLogin();
-  }
-  if (isPaidItem(booksData.find(book => book.id === bookId)) && !hasBookAccess(bookId)) {
-    pendingBookId = bookId;
-    return openCheckout(bookId, title, 'book', url);
+  const bookRecord = booksData.find(book => String(book.id) === String(bookId));
+  if (isPaidItem(bookRecord)) {
+    if (!currentUser) { showToast('Login required for paid books'); return openLogin(); }
+    if (!hasBookAccess(bookId)) {
+      pendingBookId = bookId;
+      return openCheckout(bookId, title, 'book', url);
+    }
   }
   const validUrl = getValidPdfUrl({ url });
   if (!validUrl) return showToast('PDF Link not found');
@@ -3230,13 +3252,10 @@ function openBookPdf(title, url, type, bookId = pendingBookId, routeHash = null,
 }
 
 function openBookDetails(bookId, fromHash = false) {
-  if (!currentUser) {
-    showToast('Login required to view book details');
-    return openLogin();
-  }
-  const book = booksData.find(b => b.id === bookId);
+  const book = booksData.find(b => String(b.id) === String(bookId));
   if (!book) return showToast('Book not found');
 
+  if (isPaidItem(book) && !currentUser) { showToast('Login required for paid books'); return openLogin(); }
   if (isPaidItem(book) && !hasBookAccess(book.id)) {
     pendingBookId = book.id;
     return openCheckout(book.id, book.title, 'book', getDirectBookPdfUrl(book), book);
@@ -3306,11 +3325,7 @@ function closeBookChaptersModal() {
 }
 
 function openBookChapterPdf(bookId, chapterIndex, updateRoute = true) {
-  if (!currentUser) {
-    showToast('Login required to open this chapter');
-    return openLogin();
-  }
-  const book = booksData.find(b => b.id === bookId);
+  const book = booksData.find(b => String(b.id) === String(bookId));
   if (!book) return showToast('Book not found');
   const chapters = Array.isArray(book.chapters) ? book.chapters : [];
   const chap = chapters[chapterIndex];
@@ -3320,8 +3335,7 @@ function openBookChapterPdf(bookId, chapterIndex, updateRoute = true) {
 }
 
 function openBookTopicPdf(bookId, chapterIndex, topicIndex, updateRoute = true) {
-  if (!currentUser) return openLogin();
-  const book = booksData.find(item => item.id === bookId);
+  const book = booksData.find(item => String(item.id) === String(bookId));
   const topic = book && book.chapters && book.chapters[chapterIndex] && book.chapters[chapterIndex].topics && book.chapters[chapterIndex].topics[topicIndex];
   const topicUrl = getValidPdfUrl(topic);
   if (!topic || !topicUrl) return showToast('PDF Link not found for this topic');
@@ -3909,7 +3923,8 @@ function isJoined(id) {
 }
 
 async function joinBatch(id) {
-  if (!currentUser) return openLogin();
+  // Joining any batch (FREE or PAID) requires login.
+  if (!currentUser) { showToast('Login required to enroll in a batch'); return openLogin(); }
 
   const course = coursesData.find(c => c.id === id);
   if (!course) return;
@@ -5526,17 +5541,13 @@ async function deleteCourse(id) {
 }
 
 /* STUDY VIEW & PROGRESS / MARK COMPLETE */
-function openCourseStudy(id) {
-  if (!currentUser) {
-    showToast('Login required to access this batch');
-    return openLogin();
-  }
-
-  const course = coursesData.find(c => c.id === id);
+function openCourseStudy(id, fromHash = false) {
+  const course = coursesData.find(c => String(c.id) === String(id));
   if (!course) return;
   if (currentUser && currentUser.blocked) return showToast('Account Blocked' + (currentUser.blockedReason ? ': ' + currentUser.blockedReason : ''));
   if (!requireItemAccess(course, 'course', id)) return;
   activeCourseId = id;
+  if (!fromHash) history.pushState({ courseId: id }, '', `${window.location.pathname}${window.location.search}#course/${encodeURIComponent(id)}`);
 
   document.getElementById('courseTitle').innerText = course.title;
   document.getElementById('courseDesc').innerText = course.desc || '';
@@ -6034,10 +6045,6 @@ function closeVideoModal() {
 function openInAppPdf(title, url) {
   const course = coursesData.find(c => c.id === activeCourseId);
   if (course && !requireItemAccess(course, 'course', activeCourseId)) return;
-  if (!currentUser) {
-    showToast('Login required to view PDFs');
-    return openLogin();
-  }
   const embedPdfUrl = getDrivePreviewUrl(url);
   const downloadUrl = getDriveDownloadUrl(url);
   document.getElementById('pdfModalTitle').innerText = '📖 Notes: ' + title;
